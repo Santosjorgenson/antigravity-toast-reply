@@ -2,6 +2,6 @@
   "name": "task-done-notify",
   "displayName": "任务完成弹窗通知",
   "description": "在 Agent 完成任务或异常停止时，通过 Windows 右下角系统通知（Toast）展示回复摘要、播放提示音，并支持直接在弹窗输入框里快捷回复继续对话。",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "logo": "assets/logo.svg"
 }

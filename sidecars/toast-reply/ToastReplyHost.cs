@@ -176,6 +176,17 @@ namespace AntigravityToastReply
         public bool IsSending { get { return _sending; } }
         public bool HasUnsentDraft { get { return !_submitted && _replyBox != null && !string.IsNullOrWhiteSpace(_replyBox.Text); } }
         public bool IsProtected { get { return _isPinned || _sending || HasUnsentDraft || _isExpanded; } }
+        public string DraftText { get { return (_replyBox != null && !_submitted) ? (_replyBox.Text ?? string.Empty) : string.Empty; } }
+
+        public void RestoreDraft(string draft)
+        {
+            if (_replyBox != null && !string.IsNullOrEmpty(draft))
+            {
+                _replyBox.Text = draft;
+                _replyBox.CaretIndex = draft.Length;
+                if (_placeholder != null) _placeholder.Visibility = Visibility.Collapsed;
+            }
+        }
 
         public FluentToastWindow(ToastShowRequest req, string iconPath, Action<FluentToastWindow> onClosed)
         {
@@ -854,16 +865,22 @@ namespace AntigravityToastReply
             {
                 try
                 {
+                    string carriedDraft = null;
                     if (!string.IsNullOrWhiteSpace(req.convId))
                     {
                         for (int i = ActiveCards.Count - 1; i >= 0; i--)
                         {
                             if (string.Equals(ActiveCards[i].ConvId, req.convId, StringComparison.OrdinalIgnoreCase))
                             {
-                                // Never wipe an existing card for this conversation if the user has an unsent draft or active send
-                                if (ActiveCards[i].HasUnsentDraft || ActiveCards[i].IsSending)
+                                // If a reply is actively being sent on this card, don't duplicate or interrupt it
+                                if (ActiveCards[i].IsSending)
                                 {
-                                    continue;
+                                    return;
+                                }
+                                // Preserve any unsent draft and transfer it cleanly into the refreshed card (no duplicate cards!)
+                                if (ActiveCards[i].HasUnsentDraft && string.IsNullOrEmpty(carriedDraft))
+                                {
+                                    carriedDraft = ActiveCards[i].DraftText;
                                 }
                                 var old = ActiveCards[i];
                                 ActiveCards.RemoveAt(i);
@@ -872,7 +889,7 @@ namespace AntigravityToastReply
                         }
                     }
 
-                    // Cap normal cards at 3, preferring to evict unprotected (non-pinned, no-draft) cards first
+                    // Cap normal cards at 3, preferring to evict unprotected cards first, and NEVER evict a card with an unsent draft or active send
                     while (ActiveCards.Count >= 3)
                     {
                         int evictIdx = -1;
@@ -892,10 +909,27 @@ namespace AntigravityToastReply
                         }
                         else if (ActiveCards.Count >= 6)
                         {
-                            // Hard safety cap even if all cards are pinned
-                            var oldest = ActiveCards[0];
-                            ActiveCards.RemoveAt(0);
-                            try { oldest.Close(); } catch { }
+                            // At hard cap of 6, only evict an oldest pinned card that has NO unsent draft and is NOT sending
+                            int safeVictim = -1;
+                            for (int i = 0; i < ActiveCards.Count; i++)
+                            {
+                                if (!ActiveCards[i].HasUnsentDraft && !ActiveCards[i].IsSending)
+                                {
+                                    safeVictim = i;
+                                    break;
+                                }
+                            }
+                            if (safeVictim >= 0)
+                            {
+                                var victim = ActiveCards[safeVictim];
+                                ActiveCards.RemoveAt(safeVictim);
+                                try { victim.Close(); } catch { }
+                            }
+                            else
+                            {
+                                // Every open card has an unsent user draft or active send: never destroy user input
+                                break;
+                            }
                         }
                         else
                         {
@@ -908,6 +942,10 @@ namespace AntigravityToastReply
                         ActiveCards.Remove(closedWin);
                         RepositionAll();
                     });
+                    if (!string.IsNullOrEmpty(carriedDraft))
+                    {
+                        win.RestoreDraft(carriedDraft);
+                    }
                     ActiveCards.Add(win);
                     win.Show();
                     RepositionAll();
