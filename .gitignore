@@ -1,0 +1,11 @@
+# Runtime state, logs & compiled host binary (rebuilt cleanly via build.ps1 / install.ps1)
+sidecars/toast-reply/runtime-state.json
+sidecars/toast-reply/toast-reply.log
+sidecars/toast-reply/*.exe
+sidecars/toast-reply/*.pdb
+
+# OS / temp files
+*.tmp
+*.bak
+Thumbs.db
+desktop.ini

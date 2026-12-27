@@ -1,0 +1,11 @@
+{
+  "task-done-toast": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File scripts\\notify.ps1",
+        "timeout": 10
+      }
+    ]
+  }
+}

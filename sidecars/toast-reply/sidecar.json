@@ -1,0 +1,9 @@
+{
+  "command": "./ToastReplyHost.exe",
+  "args": [
+    "--sidecar"
+  ],
+  "restart_policy": "always",
+  "display_name": "弹窗快捷回复服务",
+  "description": "监听 Windows 通知栏内的快捷回复，直接将消息发回对应的 Antigravity 对话。"
+}

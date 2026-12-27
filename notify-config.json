@@ -1,0 +1,9 @@
+{
+  "uiMode": "fluent-card",
+  "skipWhenActiveConversationFocused": true,
+  "skipWhenAnyAntigravityFocused": false,
+  "smartReplyMode": true,
+  "alwaysShowReplyBox": true,
+  "pinWhenNeedsReply": true,
+  "autoRetractSeconds": 15
+}
