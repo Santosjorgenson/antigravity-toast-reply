@@ -4,6 +4,19 @@ Windows 11 深色 Fluent 风格的 **Antigravity 任务完成弹窗与快捷回�
 
 当 Antigravity 在后台完成一轮任务、提问等待确认或遇到异常暂停时，自动在右下角弹出不抢焦点的 Fluent 卡片：展示精炼摘要、支持一键展开全文，并且可以直接在弹窗输入框里 **`Enter` 发送 / `Shift+Enter` 换行** 把回复发回对应对话继续执行。
 
+## 效果预览
+
+![弹窗快捷回复与常驻待回复卡片预览](assets/preview-cards.png)
+
+<details open>
+<summary>长回复一键「展开全文 ▾」预览</summary>
+
+<p align="center">
+  <img src="assets/preview-expanded.png" alt="展开全文视图预览" width="520" />
+</p>
+
+</details>
+
 ## 核心特性
 
 - **弹窗内直发回复（不切窗口、不抢焦点）**
@@ -45,12 +58,15 @@ cd antigravity-toast-reply
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-安装脚本会自动完成：
-1. 将插件复制到 `%USERPROFILE%\.gemini\config\plugins\task-done-notify\`
-2. 编译 `sidecars\toast-reply\ToastReplyHost.exe`
-3. 注册用户级 Windows 通知 AUMID 与 COM 回调（无需管理员权限）
-
 安装完成后，在 Antigravity 左侧 **Plugins** 页面确认「任务完成弹窗通知」处于开启状态即可自动生效。
+
+### 安全性与脚本透明说明
+
+仓库**不包含任何预编译二进制 `.exe`**，全部源码可读可审计。运行 `install.ps1` **无需管理员权限**，仅做以下 3 件事（全程 **0 联网请求**）：
+
+1. **复制文件**：将本仓库插件文件复制到 `%USERPROFILE%\.gemini\config\plugins\task-done-notify\`（覆盖升级时自动保留你的 `notify-config.json` 和 `sound-config.json`）。
+2. **本地编译**：调用 Windows 自带的 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 将 `sidecars\toast-reply\ToastReplyHost.cs` 编译为本地可执行文件。
+3. **注册用户级通知标识**：仅在当前用户注册表（`HKCU\Software\Classes\AppUserModelId\Antigravity.TaskNotify` 与对应 `CLSID`）写入通知图标和回调路径，卸载时删除插件目录即可彻底移除。
 
 ## 配置说明
 
