@@ -144,6 +144,7 @@ namespace AntigravityToastReply
 
         private TextBox _replyBox;
         private TextBlock _placeholder;
+        private TextBlock _errorLabel;
         private Button _sendBtn;
         private Border _progressBar;
         private Border _progressTrack;
@@ -155,9 +156,11 @@ namespace AntigravityToastReply
         private DispatcherTimer _tickTimer;
         private DispatcherTimer _focusWatchTimer;
         private DateTime _shownAtUtc;
+        private DateTime _lastTickUtc;
         private double _remainingMs;
         private double _totalMs;
         private bool _isClosing;
+        private bool _sending;
         private bool _submitted;
 
         private const int GWL_EXSTYLE = -20;
@@ -170,6 +173,9 @@ namespace AntigravityToastReply
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
         public string ConvId { get { return _convId; } }
+        public bool IsSending { get { return _sending; } }
+        public bool HasUnsentDraft { get { return !_submitted && _replyBox != null && !string.IsNullOrWhiteSpace(_replyBox.Text); } }
+        public bool IsProtected { get { return _isPinned || _sending || HasUnsentDraft || _isExpanded; } }
 
         public FluentToastWindow(ToastShowRequest req, string iconPath, Action<FluentToastWindow> onClosed)
         {
@@ -592,6 +598,16 @@ namespace AntigravityToastReply
                 inputGrid.Children.Add(_sendBtn);
 
                 contentStack.Children.Add(inputGrid);
+
+                _errorLabel = new TextBlock
+                {
+                    Visibility = Visibility.Collapsed,
+                    Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113)),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 5, 0, 0)
+                };
+                contentStack.Children.Add(_errorLabel);
             }
 
             Grid.SetRow(contentStack, 0);
@@ -700,19 +716,28 @@ namespace AntigravityToastReply
 
         private void StartCountdown()
         {
+            _lastTickUtc = DateTime.UtcNow;
             _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
             _tickTimer.Tick += (s, e) =>
             {
-                if (_isClosing || _submitted) return;
+                DateTime now = DateTime.UtcNow;
+                double elapsedMs = (now - _lastTickUtc).TotalMilliseconds;
+                _lastTickUtc = now;
 
-                // Pause countdown while hovering, expanded, typing, or input box has text
+                if (_isClosing || _submitted || _sending) return;
+
+                // Pause countdown while hovering, expanded, typing, or input box has text/error
                 bool isInteracting = IsMouseOver
                     || _isExpanded
+                    || (_errorLabel != null && _errorLabel.Visibility == Visibility.Visible)
                     || (_replyBox != null && (_replyBox.IsKeyboardFocused || !string.IsNullOrEmpty(_replyBox.Text)));
 
                 if (isInteracting) return;
 
-                _remainingMs -= 50;
+                if (elapsedMs < 0) elapsedMs = 0;
+                if (elapsedMs > 250) elapsedMs = 250;
+
+                _remainingMs -= elapsedMs;
                 if (_progressBar != null && _progressTrack != null && _progressTrack.ActualWidth > 0)
                 {
                     double ratio = Math.Max(0, _remainingMs / _totalMs);
@@ -730,34 +755,73 @@ namespace AntigravityToastReply
 
         private void SubmitReply()
         {
-            if (_submitted || _isClosing) return;
+            if (_submitted || _sending || _isClosing) return;
             string text = _replyBox != null ? (_replyBox.Text ?? string.Empty).Trim() : string.Empty;
             if (string.IsNullOrWhiteSpace(text))
             {
-                Program.FocusAntigravityWindow();
-                DismissAnimated();
+                // Empty input: keep card open and focus input instead of accidentally closing
+                if (_replyBox != null) _replyBox.Focus();
                 return;
             }
 
-            _submitted = true;
+            _sending = true;
             if (_tickTimer != null) _tickTimer.Stop();
+            if (_errorLabel != null)
+            {
+                _errorLabel.Text = string.Empty;
+                _errorLabel.Visibility = Visibility.Collapsed;
+            }
             if (_replyBox != null) _replyBox.IsEnabled = false;
             if (_sendBtn != null)
             {
                 _sendBtn.IsEnabled = false;
-                _sendBtn.Content = "已发送";
+                _sendBtn.Content = "发送中...";
             }
 
             string targetConv = _convId;
-            ThreadPool.QueueUserWorkItem(_ => Program.SendReplyToConversation(targetConv, text));
-
-            var closeDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
-            closeDelay.Tick += (s, e) =>
+            ThreadPool.QueueUserWorkItem(_ =>
             {
-                closeDelay.Stop();
-                DismissAnimated();
-            };
-            closeDelay.Start();
+                var res = Program.SendReplyToConversation(targetConv, text);
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_isClosing) return;
+                    _sending = false;
+                    if (res.Ok)
+                    {
+                        _submitted = true;
+                        if (_sendBtn != null) _sendBtn.Content = "已发送";
+                        var closeDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+                        closeDelay.Tick += (s, e) =>
+                        {
+                            closeDelay.Stop();
+                            DismissAnimated();
+                        };
+                        closeDelay.Start();
+                    }
+                    else
+                    {
+                        // Preserve user draft and allow immediate retry
+                        if (_replyBox != null)
+                        {
+                            _replyBox.IsEnabled = true;
+                            _replyBox.Focus();
+                        }
+                        if (_sendBtn != null)
+                        {
+                            _sendBtn.IsEnabled = true;
+                            _sendBtn.Content = "重试";
+                        }
+                        if (_errorLabel != null)
+                        {
+                            string errMsg = string.IsNullOrWhiteSpace(res.Error) ? "未知错误" : res.Error;
+                            if (errMsg.Length > 80) errMsg = errMsg.Substring(0, 80) + "...";
+                            _errorLabel.Text = "发送失败：" + errMsg;
+                            _errorLabel.Visibility = Visibility.Visible;
+                            ToastCardManager.RepositionAll();
+                        }
+                    }
+                }));
+            });
         }
 
         public void DismissAnimated()
@@ -796,6 +860,11 @@ namespace AntigravityToastReply
                         {
                             if (string.Equals(ActiveCards[i].ConvId, req.convId, StringComparison.OrdinalIgnoreCase))
                             {
+                                // Never wipe an existing card for this conversation if the user has an unsent draft or active send
+                                if (ActiveCards[i].HasUnsentDraft || ActiveCards[i].IsSending)
+                                {
+                                    continue;
+                                }
                                 var old = ActiveCards[i];
                                 ActiveCards.RemoveAt(i);
                                 try { old.Close(); } catch { }
@@ -803,12 +872,35 @@ namespace AntigravityToastReply
                         }
                     }
 
-                    // Cap stacked cards at 3 to keep screen tidy
+                    // Cap normal cards at 3, preferring to evict unprotected (non-pinned, no-draft) cards first
                     while (ActiveCards.Count >= 3)
                     {
-                        var oldest = ActiveCards[0];
-                        ActiveCards.RemoveAt(0);
-                        try { oldest.Close(); } catch { }
+                        int evictIdx = -1;
+                        for (int i = 0; i < ActiveCards.Count; i++)
+                        {
+                            if (!ActiveCards[i].IsProtected)
+                            {
+                                evictIdx = i;
+                                break;
+                            }
+                        }
+                        if (evictIdx >= 0)
+                        {
+                            var victim = ActiveCards[evictIdx];
+                            ActiveCards.RemoveAt(evictIdx);
+                            try { victim.Close(); } catch { }
+                        }
+                        else if (ActiveCards.Count >= 6)
+                        {
+                            // Hard safety cap even if all cards are pinned
+                            var oldest = ActiveCards[0];
+                            ActiveCards.RemoveAt(0);
+                            try { oldest.Close(); } catch { }
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
 
                     var win = new FluentToastWindow(req, iconPath, closedWin =>
@@ -1446,13 +1538,20 @@ namespace AntigravityToastReply
             if (_isToastFallbackMode) _fallbackHandled.Set();
         }
 
-        public static void SendReplyToConversation(string convId, string replyText)
+        public struct SendReplyResult
+        {
+            public bool Ok;
+            public string Error;
+        }
+
+        public static SendReplyResult SendReplyToConversation(string convId, string replyText)
         {
             string exe = Environment.GetEnvironmentVariable("ANTIGRAVITY_AGENTAPI_EXE");
             if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
             {
-                Log("ANTIGRAVITY_AGENTAPI_EXE missing or not found: " + (exe ?? "<null>"));
-                return;
+                string msg = "未找到 ANTIGRAVITY_AGENTAPI_EXE";
+                Log(msg + ": " + (exe ?? "<null>"));
+                return new SendReplyResult { Ok = false, Error = msg };
             }
 
             try
@@ -1472,24 +1571,60 @@ namespace AntigravityToastReply
                     StandardErrorEncoding = Encoding.UTF8
                 };
 
-                using (var proc = Process.Start(psi))
+                var stdoutSb = new StringBuilder();
+                var stderrSb = new StringBuilder();
+                var stdoutDone = new ManualResetEventSlim(false);
+                var stderrDone = new ManualResetEventSlim(false);
+
+                using (var proc = new Process { StartInfo = psi })
                 {
-                    string stdout = proc.StandardOutput.ReadToEnd();
-                    string stderr = proc.StandardError.ReadToEnd();
+                    proc.OutputDataReceived += (s, e) =>
+                    {
+                        if (e.Data == null) stdoutDone.Set();
+                        else stdoutSb.AppendLine(e.Data);
+                    };
+                    proc.ErrorDataReceived += (s, e) =>
+                    {
+                        if (e.Data == null) stderrDone.Set();
+                        else stderrSb.AppendLine(e.Data);
+                    };
+
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+
                     if (!proc.WaitForExit(15000))
                     {
                         Log("agentapi timed out after 15s; killing process.");
                         try { proc.Kill(); } catch { }
-                        return;
+                        return new SendReplyResult { Ok = false, Error = "发送超时（15 秒），请重试" };
                     }
+
+                    // Flush remaining async output buffers briefly after process exit
+                    stdoutDone.Wait(1000);
+                    stderrDone.Wait(1000);
+
+                    string stdout = stdoutSb.ToString().Trim();
+                    string stderr = stderrSb.ToString().Trim();
                     Log("agentapi exited code=" + proc.ExitCode
-                        + (string.IsNullOrWhiteSpace(stdout) ? "" : " stdout=" + stdout.Trim())
-                        + (string.IsNullOrWhiteSpace(stderr) ? "" : " stderr=" + stderr.Trim()));
+                        + (string.IsNullOrWhiteSpace(stdout) ? "" : " stdout=" + stdout)
+                        + (string.IsNullOrWhiteSpace(stderr) ? "" : " stderr=" + stderr));
+
+                    if (proc.ExitCode != 0)
+                    {
+                        return new SendReplyResult
+                        {
+                            Ok = false,
+                            Error = !string.IsNullOrWhiteSpace(stderr) ? stderr : ("返回错误码 " + proc.ExitCode)
+                        };
+                    }
+                    return new SendReplyResult { Ok = true, Error = string.Empty };
                 }
             }
             catch (Exception ex)
             {
                 Log("SendReplyToConversation error: " + ex);
+                return new SendReplyResult { Ok = false, Error = ex.Message };
             }
         }
 

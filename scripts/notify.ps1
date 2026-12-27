@@ -352,7 +352,7 @@ function Get-LatestAssistantReplyRaw {
     foreach ($path in $candidates) {
         if (-not (Test-Path -LiteralPath $path)) { continue }
         try {
-            $lines = Get-Content -LiteralPath $path -Encoding UTF8 -Tail 60
+            $lines = Get-Content -LiteralPath $path -Encoding UTF8 -Tail 200
             if ($null -eq $lines) { continue }
             $arr = @($lines)
             for ($i = $arr.Length - 1; $i -ge 0; $i--) {
@@ -397,12 +397,16 @@ function Test-ReplyNeedsUserInput {
 
     $politeOnly = '(如果|如有).{0,14}(问题|需要|疑问).{0,10}(告诉我|跟我说|再说|联系|找我)|随时(告诉我|跟我说|说)|let me know if you need'
 
-    if ($lastPara -match '[？\?]') {
+    # Check only the final 2 sentences of the closing paragraph to avoid mid-paragraph rhetorical false positives
+    $tailSents = @([regex]::Split($lastPara, '(?<=[。！？!?])\s*') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $checkSpan = if ($tailSents.Count -ge 2) { ($tailSents[-2..-1] -join ' ').Trim() } else { $lastPara }
+
+    if ($checkSpan -match '[？\?]' -and -not ($checkSpan -match $politeOnly)) {
         return $true
     }
 
     $askPattern = '(要不要(我|继续|先|帮你|把|改|加|删|试)|是否需要(我|继续|帮你|现在|顺便)|需要我(继续|帮你|现在|顺便)|你希望|你期望|你更倾向|你想(先|要|用|怎么)|请确认|请告诉我|请提供|选哪(个|种)|哪种方案|可以继续吗|要继续吗|would you like|do you want me to|which option|which one|please confirm|shall i\b)'
-    if ($lastPara -match $askPattern -and -not ($lastPara -match $politeOnly)) {
+    if ($checkSpan -match $askPattern -and -not ($checkSpan -match $politeOnly)) {
         return $true
     }
 
@@ -425,22 +429,42 @@ function Compress-Parentheticals {
 }
 
 function Format-CleanFullText {
-    param([string]$RawReply, [int]$MaxLen = 2000)
+    param([string]$RawReply, [int]$MaxLen = 8000)
     if ([string]::IsNullOrWhiteSpace($RawReply)) { return '' }
-    $noCode = [regex]::Replace(($RawReply -replace "`r`n", "`n"), '```[\s\S]*?```', '[代码块]')
+    $normalized = $RawReply -replace "`r`n", "`n"
     $outLines = New-Object System.Collections.Generic.List[string]
     $prevBlank = $false
-    foreach ($ln in ($noCode -split "`n")) {
-        $t = $ln.Trim()
-        if ([string]::IsNullOrWhiteSpace($t)) {
+    $inCodeBlock = $false
+
+    foreach ($ln in ($normalized -split "`n")) {
+        $trimmed = $ln.Trim()
+        if ($trimmed -match '^```') {
+            $inCodeBlock = -not $inCodeBlock
+            if (-not $inCodeBlock -and -not $prevBlank -and $outLines.Count -gt 0) {
+                $outLines.Add('')
+                $prevBlank = $true
+            }
+            continue
+        }
+
+        if ($inCodeBlock) {
+            # Preserve actual code lines intact inside expanded full-text view
+            $outLines.Add('  ' + $ln.TrimEnd())
+            $prevBlank = $false
+            continue
+        }
+
+        if ([string]::IsNullOrWhiteSpace($trimmed)) {
             if (-not $prevBlank -and $outLines.Count -gt 0) {
                 $outLines.Add('')
                 $prevBlank = $true
             }
             continue
         }
+
         $prevBlank = $false
         $prefix = ''
+        $t = $trimmed
         if ($t -match '^([-*+])\s+(.+)$') {
             $prefix = '• '
             $t = $Matches[2]
@@ -457,9 +481,10 @@ function Format-CleanFullText {
             $outLines.Add($prefix + $cleaned)
         }
     }
+
     $full = ($outLines -join "`n").Trim()
     if ($full.Length -gt $MaxLen) {
-        $full = $full.Substring(0, $MaxLen).TrimEnd() + "`n…（完整内容请点卡片切回窗口查看）"
+        $full = $full.Substring(0, $MaxLen).TrimEnd() + "`n…（内容较长，点击卡片标题可切回窗口查看完整版）"
     }
     return $full
 }
@@ -479,7 +504,7 @@ function Build-ToastSummary {
     }
     if ([string]::IsNullOrWhiteSpace($RawReply)) { return $result }
 
-    $fullFormatted = Format-CleanFullText -RawReply $RawReply -MaxLen 2000
+    $fullFormatted = Format-CleanFullText -RawReply $RawReply -MaxLen 8000
     $result.FullText = $fullFormatted
 
     # Short/Medium reply (<= 180 chars): show the COMPLETE formatted reply verbatim (zero truncation!)
