@@ -18,6 +18,7 @@ if (-not $srcFull.Equals($dstFull, [System.StringComparison]::OrdinalIgnoreCase)
         'notify-config.json',
         'sound-config.json',
         'README.md',
+        'README_CN.md',
         'LICENSE',
         'build.ps1',
         '选择提示音.cmd',
