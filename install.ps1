@@ -37,7 +37,17 @@ if (-not $srcFull.Equals($dstFull, [System.StringComparison]::OrdinalIgnoreCase)
             Write-Host "保留现有配置：$item" -ForegroundColor DarkGray
             continue
         }
-        Copy-Item -LiteralPath $from -Destination $to -Recurse -Force
+        if (Test-Path -LiteralPath $from -PathType Container) {
+            New-Item -ItemType Directory -Path $to -Force | Out-Null
+            Get-ChildItem -LiteralPath $from -File -Recurse -Force | ForEach-Object {
+                $relativePath = $_.FullName.Substring($from.Length + 1)
+                $destinationFile = Join-Path $to $relativePath
+                New-Item -ItemType Directory -Path (Split-Path -Parent $destinationFile) -Force | Out-Null
+                Copy-Item -LiteralPath $_.FullName -Destination $destinationFile -Force
+            }
+        } else {
+            Copy-Item -LiteralPath $from -Destination $to -Force
+        }
     }
 }
 

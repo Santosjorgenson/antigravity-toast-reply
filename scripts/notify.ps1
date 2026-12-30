@@ -852,6 +852,7 @@ if ($reason -ne 'USER_CANCELED') {
                     isCondensed       = [bool]$isCondensedOut
                     needsReply        = [bool]$needsReply
                     showReplyBox      = [bool]$showReplyBox
+                    skipWhenActiveConversationFocused = [bool]$notifyCfg.skipWhenActiveConversationFocused
                     pinWhenNeedsReply = [bool]$notifyCfg.pinWhenNeedsReply
                     retractSeconds    = [int]$notifyCfg.autoRetractSeconds
                 } | ConvertTo-Json -Compress -Depth 4

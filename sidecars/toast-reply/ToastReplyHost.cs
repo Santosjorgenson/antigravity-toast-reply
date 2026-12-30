@@ -130,6 +130,7 @@ namespace AntigravityToastReply
         public bool isCondensed { get; set; }
         public bool needsReply { get; set; }
         public bool showReplyBox { get; set; }
+        public bool? skipWhenActiveConversationFocused { get; set; }
         public bool pinWhenNeedsReply { get; set; }
         public int retractSeconds { get; set; }
     }
@@ -234,7 +235,7 @@ namespace AntigravityToastReply
                 {
                     StartCountdown();
                 }
-                if (!string.IsNullOrWhiteSpace(_convTitle))
+                if (req.skipWhenActiveConversationFocused != false && !string.IsNullOrWhiteSpace(_convTitle))
                 {
                     StartFocusWatcher();
                 }
@@ -800,6 +801,7 @@ namespace AntigravityToastReply
                     if (res.Ok)
                     {
                         _submitted = true;
+                        ToastCardManager.ShowPendingForConversation(targetConv);
                         if (_sendBtn != null) _sendBtn.Content = "已发送";
                         var closeDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
                         closeDelay.Tick += (s, e) =>
@@ -856,15 +858,47 @@ namespace AntigravityToastReply
 
     internal static class ToastCardManager
     {
+        private const int MaxCards = 6;
         private static readonly List<FluentToastWindow> ActiveCards = new List<FluentToastWindow>();
+        private static readonly List<KeyValuePair<ToastShowRequest, string>> PendingCards =
+            new List<KeyValuePair<ToastShowRequest, string>>();
+
+        private static void Defer(ToastShowRequest req, string iconPath)
+        {
+            RemovePendingForConversation(req.convId);
+            PendingCards.Add(new KeyValuePair<ToastShowRequest, string>(req, iconPath));
+        }
+
+        private static void RemovePendingForConversation(string convId)
+        {
+            if (string.IsNullOrWhiteSpace(convId)) return;
+            PendingCards.RemoveAll(p => string.Equals(p.Key.convId, convId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static void ShowPendingWhen(Predicate<KeyValuePair<ToastShowRequest, string>> match)
+        {
+            int index = PendingCards.FindIndex(match);
+            if (index < 0) return;
+            var pending = PendingCards[index];
+            PendingCards.RemoveAt(index);
+            ShowCard(pending.Key, pending.Value);
+        }
+
+        public static void ShowPendingForConversation(string convId)
+        {
+            if (string.IsNullOrWhiteSpace(convId)) return;
+            ShowPendingWhen(p => string.Equals(p.Key.convId, convId, StringComparison.OrdinalIgnoreCase));
+        }
 
         public static void ShowCard(ToastShowRequest req, string iconPath)
         {
             if (Application.Current == null) return;
-            Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+            var dispatcher = Application.Current.Dispatcher;
+            Action show = () =>
             {
                 try
                 {
+                    RemovePendingForConversation(req.convId);
                     string carriedDraft = null;
                     if (!string.IsNullOrWhiteSpace(req.convId))
                     {
@@ -872,9 +906,9 @@ namespace AntigravityToastReply
                         {
                             if (string.Equals(ActiveCards[i].ConvId, req.convId, StringComparison.OrdinalIgnoreCase))
                             {
-                                // If a reply is actively being sent on this card, don't duplicate or interrupt it
                                 if (ActiveCards[i].IsSending)
                                 {
+                                    Defer(req, iconPath);
                                     return;
                                 }
                                 // Preserve any unsent draft and transfer it cleanly into the refreshed card (no duplicate cards!)
@@ -907,7 +941,7 @@ namespace AntigravityToastReply
                             ActiveCards.RemoveAt(evictIdx);
                             try { victim.Close(); } catch { }
                         }
-                        else if (ActiveCards.Count >= 6)
+                        else if (ActiveCards.Count >= MaxCards)
                         {
                             // At hard cap of 6, only evict an oldest pinned card that has NO unsent draft and is NOT sending
                             int safeVictim = -1;
@@ -927,8 +961,8 @@ namespace AntigravityToastReply
                             }
                             else
                             {
-                                // Every open card has an unsent user draft or active send: never destroy user input
-                                break;
+                                Defer(req, iconPath);
+                                return;
                             }
                         }
                         else
@@ -937,10 +971,19 @@ namespace AntigravityToastReply
                         }
                     }
 
+                    if (!string.IsNullOrEmpty(carriedDraft))
+                    {
+                        req.showReplyBox = true;
+                    }
                     var win = new FluentToastWindow(req, iconPath, closedWin =>
                     {
-                        ActiveCards.Remove(closedWin);
+                        if (!ActiveCards.Remove(closedWin)) return;
                         RepositionAll();
+                        if (ActiveCards.Count < MaxCards)
+                        {
+                            ShowPendingWhen(p => !ActiveCards.Exists(w =>
+                                w.IsSending && string.Equals(w.ConvId, p.Key.convId, StringComparison.OrdinalIgnoreCase)));
+                        }
                     });
                     if (!string.IsNullOrEmpty(carriedDraft))
                     {
@@ -954,7 +997,9 @@ namespace AntigravityToastReply
                 {
                     Program.Log("ShowCard error: " + ex);
                 }
-            }));
+            };
+            if (dispatcher.CheckAccess()) show();
+            else dispatcher.BeginInvoke(show);
         }
 
         public static void RepositionAll()
@@ -1314,7 +1359,8 @@ namespace AntigravityToastReply
                                     req.convTitle = info.title;
                                 }
                             }
-                            if (!string.IsNullOrWhiteSpace(req.convTitle) && IsConversationFocusedInAntigravity(req.convTitle))
+                            if (req.skipWhenActiveConversationFocused != false &&
+                                !string.IsNullOrWhiteSpace(req.convTitle) && IsConversationFocusedInAntigravity(req.convTitle))
                             {
                                 Log("Suppressed popup because user is already focused on: " + req.convTitle);
                                 byte[] skipFgBytes = Encoding.UTF8.GetBytes("{\"ok\":true,\"suppressed\":true}");
